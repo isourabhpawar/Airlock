@@ -39,3 +39,12 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Ignore markdown documentation files
+*.md
+!README.md
+
+# Ignore logs and local env
+logs/
+env.local
+Gemini_brain_backup/
