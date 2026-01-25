@@ -18,6 +18,7 @@ import {
   extractBalance,
 } from './extraction-utils';
 import logger from '../logger';
+import { geminiService } from './gemini-client';
 
 export interface TransactionDetails {
   // Basic fields
@@ -69,7 +70,7 @@ export async function parseTransactionEmail(
   const alternativeValues: Record<string, any[]> = {};
 
   // 1. Detect transaction type (debit/credit)
-  const transactionType = await detectTransactionType(fullText);
+  let transactionType = await detectTransactionType(fullText);
   fieldConfidence.transactionType = transactionType !== 'unknown' ? 0.9 : 0;
 
   // 2. Detect payment medium
@@ -142,7 +143,7 @@ export async function parseTransactionEmail(
   }
 
   // 9. Extract amount and currency
-  const { amount, currency } = await extractAmountAdvanced(fullText);
+  let { amount, currency } = await extractAmountAdvanced(fullText);
   fieldConfidence.amount = amount !== null ? 0.9 : 0;
 
   // 10. Extract available balance
@@ -153,17 +154,95 @@ export async function parseTransactionEmail(
   }
 
   // 11. Detect email type
-  const emailType = detectEmailType(subject, fullText);
+  let emailType = detectEmailType(subject, fullText);
   fieldConfidence.emailType = emailType !== 'other' ? 0.85 : 0.3;
 
   // 12. Generate sub-types
   const subTypes = generateSubTypes(transactionType, medium, category);
 
-  // Calculate overall confidence
+  // Calculate initial confidence
   const confidenceValues = Object.values(fieldConfidence).filter(c => c > 0);
-  const overallConfidence = confidenceValues.length > 0
+  let overallConfidence = confidenceValues.length > 0
     ? confidenceValues.reduce((a, b) => a + b, 0) / confidenceValues.length
     : 0.5;
+
+  let extractionMethod: 'pattern-match' | 'ai' | 'hybrid' = 'pattern-match';
+
+  // --- AI ENHANCEMENT STEP ---
+  // Trigger AI if:
+  // 1. Confidence is low (< 0.8)
+  // 2. Category is Uncategorized
+  // 3. Merchant is Unknown or generic
+  // 4. Amount wasn't found (AI might find it better)
+  const needsAiEnhancement =
+    overallConfidence < 0.8 ||
+    category === 'Uncategorized' ||
+    merchant === 'Unknown' ||
+    merchant.toLowerCase().includes('noreply') ||
+    merchant.toLowerCase().includes('alert') ||
+    amount === null;
+
+  if (needsAiEnhancement && geminiService.isAvailable()) {
+    try {
+      logger.info('Legacy parser low confidence/uncategorized, triggering Gemini AI', 'TransactionParser', {
+        initialConfidence: overallConfidence,
+        initialCategory: category,
+        initialMerchant: merchant
+      });
+
+      const aiResult = await geminiService.classifyTransaction({
+        subject,
+        sender,
+        snippet,
+        emailBody: fullText.substring(0, 2000) // Pass truncated body context
+      });
+
+      // Merge AI results
+      if (aiResult.confidence > overallConfidence) {
+        extractionMethod = 'ai';
+        overallConfidence = aiResult.confidence;
+
+        // Update fields if AI is more confident
+        if (aiResult.suggestedCategory && aiResult.suggestedCategory !== 'Uncategorized') {
+          category = aiResult.suggestedCategory;
+        }
+
+        if (aiResult.merchantNormalized && aiResult.merchantNormalized !== 'Unknown') {
+          merchant = aiResult.merchantNormalized;
+        }
+
+        if (aiResult.primaryType) {
+          // Map AI primary type to our internal types
+          if (['payment_confirmation', 'receipt', 'order_confirmation'].includes(aiResult.primaryType)) {
+            // Keep existing type if known, otherwise infer
+            if (transactionType === 'unknown') transactionType = 'debit';
+          }
+          emailType = aiResult.primaryType;
+        }
+
+        // Only override amount if regex failed or AI is super confident and regex was weak
+        if (amount === null && aiResult.extractedAmount) {
+          amount = aiResult.extractedAmount;
+          currency = aiResult.extractedCurrency || currency;
+          fieldConfidence.amount = 0.8; // AI extracted
+        }
+
+        // Update sub-types
+        if (aiResult.subTypes && aiResult.subTypes.length > 0) {
+          // Merge unique subtypes
+          const newSubTypes = new Set([...subTypes, ...aiResult.subTypes]);
+          subTypes.length = 0;
+          subTypes.push(...Array.from(newSubTypes));
+        }
+      } else {
+        extractionMethod = 'hybrid';
+      }
+
+    } catch (error: any) {
+      logger.error(`AI enhancement failed: ${error.message}`, 'TransactionParser');
+      // Fallback to regex results, no crash
+    }
+  }
 
   const processingTime = Date.now() - startTime;
 
@@ -173,6 +252,7 @@ export async function parseTransactionEmail(
     transactionType,
     paymentMedium: medium,
     confidence: overallConfidence.toFixed(2),
+    method: extractionMethod,
     processingTime: `${processingTime}ms`,
     patternsMatched: patternsMatched.length,
   });
@@ -185,13 +265,13 @@ export async function parseTransactionEmail(
     emailType,
     transactionType,
     paymentMedium: medium,
-    accountNumber: accountNumber || cardNumber,
+    accountNumber: accountNumber || cardNumber || undefined,
     cardType,
     transactionRef: transactionRef || undefined,
     upiId: upiId || undefined,
     availableBalance: balance || undefined,
     confidence: overallConfidence,
-    extractionMethod: 'pattern-match',
+    extractionMethod,
     patternsMatched,
     fieldConfidence,
     alternativeValues,
