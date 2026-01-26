@@ -18,6 +18,7 @@ import {
   extractBalance,
 } from './extraction-utils';
 import logger from '../logger';
+import { geminiService } from './gemini-client';
 
 export interface TransactionDetails {
   // Basic fields
@@ -49,6 +50,10 @@ export interface TransactionDetails {
 /**
  * Main parser function - extracts all transaction details
  */
+/**
+ * Main parser function - extracts all transaction details
+ * Strategy: AI First -> Pattern Match Fallback
+ */
 export async function parseTransactionEmail(
   subject: string,
   bodyText: string,
@@ -61,6 +66,121 @@ export async function parseTransactionEmail(
   logger.debug('Starting transaction parsing', 'TransactionParser', {
     subjectLength: subject.length,
     bodyLength: bodyText.length,
+    strategy: 'AI-First'
+  });
+
+  // Check if AI is available
+  if (geminiService.isAvailable()) {
+    try {
+      logger.info('Attempting AI extraction...', 'TransactionParser');
+
+      const aiResult = await geminiService.classifyTransaction({
+        subject,
+        sender,
+        snippet,
+        emailBody: fullText.substring(0, 8000) // Pass larger context for comprehensive extraction
+      });
+
+      // If AI returns high confidence result OR has amount with moderate confidence, use it
+      if (aiResult.confidence > 0.6 || (aiResult.confidence > 0.5 && aiResult.extractedAmount)) {
+        logger.info('AI extraction successful', 'TransactionParser', {
+          confidence: aiResult.confidence,
+          amount: aiResult.extractedAmount,
+          merchant: aiResult.merchantNormalized,
+          processingTime: `${Date.now() - startTime}ms`
+        });
+
+        // Determine transaction type from AI result or infer from primaryType
+        let transactionType: 'debit' | 'credit' | 'unknown' = 'unknown';
+        if (aiResult.transactionType) {
+          transactionType = aiResult.transactionType as 'debit' | 'credit';
+        } else {
+          const primaryType = aiResult.primaryType || 'other';
+          if (['payment_confirmation', 'receipt', 'order_confirmation', 'bill', 'subscription_renewal'].includes(primaryType)) {
+            transactionType = 'debit';
+          } else if (['refund'].includes(primaryType)) {
+            transactionType = 'credit';
+          }
+        }
+
+        // Run regex validation for amount comparison
+        const { amount: regexAmount } = await extractAmountAdvanced(fullText);
+        const amountMatched = regexAmount === aiResult.extractedAmount ||
+                             Math.abs((regexAmount || 0) - (aiResult.extractedAmount || 0)) <= 1;
+
+        // Log validation mismatch
+        if (!amountMatched && regexAmount !== null && aiResult.extractedAmount !== null && aiResult.extractedAmount !== undefined) {
+          const discrepancy = Math.abs(aiResult.extractedAmount - regexAmount);
+          const discrepancyPercent = (discrepancy / Math.max(aiResult.extractedAmount, regexAmount)) * 100;
+
+          if (discrepancyPercent > 5) {
+            logger.warn('Amount validation mismatch detected', 'TransactionParser', {
+              aiAmount: aiResult.extractedAmount,
+              regexAmount: regexAmount,
+              discrepancy: discrepancy.toFixed(2),
+              discrepancyPercent: discrepancyPercent.toFixed(2) + '%',
+              emailSnippet: fullText.substring(0, 200)
+            });
+          }
+        }
+
+        return {
+          merchant: aiResult.merchantNormalized,
+          amount: aiResult.extractedAmount || null,
+          currency: aiResult.extractedCurrency || 'INR',
+          category: aiResult.suggestedCategory,
+          emailType: aiResult.primaryType || 'other',
+          transactionType,
+          paymentMedium: aiResult.paymentMedium || 'Unknown',
+          accountNumber: aiResult.accountNumber || undefined,
+          cardType: undefined, // Could be enhanced to extract from card number patterns
+          transactionRef: aiResult.transactionRef || undefined,
+          upiId: aiResult.upiId || undefined,
+          availableBalance: aiResult.availableBalance || undefined,
+          confidence: aiResult.confidence,
+          extractionMethod: 'ai',
+          patternsMatched: ['gemini-ai'],
+          fieldConfidence: {
+            merchant: aiResult.confidence,
+            amount: aiResult.extractedAmount ? 0.95 : 0,
+            category: aiResult.confidence,
+            transactionType: aiResult.transactionType ? 0.9 : 0.7,
+            paymentMedium: aiResult.paymentMedium ? 0.85 : 0,
+            amountValidation: amountMatched ? 1.0 : 0.5
+          },
+          alternativeValues: {
+            regexAmount: regexAmount !== null ? [regexAmount] : []
+          },
+          subTypes: aiResult.subTypes
+        };
+      } else {
+        logger.warn('AI confidence too low, falling back to pattern matching', 'TransactionParser', { confidence: aiResult.confidence });
+      }
+
+    } catch (error: any) {
+      logger.error(`AI parsing failed: ${error.message}. Falling back to rules.`, 'TransactionParser');
+    }
+  }
+
+  // Fallback to Rule-Based Parsing
+  return parseWithRules(subject, bodyText, sender, snippet);
+}
+
+/**
+ * Fallback: Rule-Based Parser (Regex & Patterns)
+ */
+async function parseWithRules(
+  subject: string,
+  bodyText: string,
+  sender: string,
+  snippet: string
+): Promise<TransactionDetails> {
+  const startTime = Date.now();
+  const fullText = `${subject} ${bodyText} ${snippet}`;
+
+  logger.debug('Starting rule-based parsing', 'TransactionParser', {
+    subjectLength: subject.length,
+    bodyLength: bodyText.length,
   });
 
   // Track which patterns matched
@@ -69,7 +189,7 @@ export async function parseTransactionEmail(
   const alternativeValues: Record<string, any[]> = {};
 
   // 1. Detect transaction type (debit/credit)
-  const transactionType = await detectTransactionType(fullText);
+  let transactionType = await detectTransactionType(fullText);
   fieldConfidence.transactionType = transactionType !== 'unknown' ? 0.9 : 0;
 
   // 2. Detect payment medium
@@ -142,7 +262,7 @@ export async function parseTransactionEmail(
   }
 
   // 9. Extract amount and currency
-  const { amount, currency } = await extractAmountAdvanced(fullText);
+  let { amount, currency } = await extractAmountAdvanced(fullText);
   fieldConfidence.amount = amount !== null ? 0.9 : 0;
 
   // 10. Extract available balance
@@ -153,7 +273,7 @@ export async function parseTransactionEmail(
   }
 
   // 11. Detect email type
-  const emailType = detectEmailType(subject, fullText);
+  let emailType = detectEmailType(subject, fullText);
   fieldConfidence.emailType = emailType !== 'other' ? 0.85 : 0.3;
 
   // 12. Generate sub-types
@@ -167,7 +287,7 @@ export async function parseTransactionEmail(
 
   const processingTime = Date.now() - startTime;
 
-  logger.info('Transaction parsing completed', 'TransactionParser', {
+  logger.info('Transaction parsing completed (Rule-Based)', 'TransactionParser', {
     merchant,
     category,
     transactionType,
@@ -185,8 +305,8 @@ export async function parseTransactionEmail(
     emailType,
     transactionType,
     paymentMedium: medium,
-    accountNumber: accountNumber || cardNumber,
-    cardType,
+    accountNumber: accountNumber || cardNumber || undefined,
+    cardType: cardType || undefined,
     transactionRef: transactionRef || undefined,
     upiId: upiId || undefined,
     availableBalance: balance || undefined,
@@ -224,38 +344,96 @@ async function extractMerchantFromContent(
 
 /**
  * Advanced amount extraction (supports multiple currencies)
+ * FIXED: Now handles both comma-formatted and non-comma numbers
  */
 async function extractAmountAdvanced(text: string): Promise<{ amount: number | null; currency: string }> {
+  // Priority order: Try comma-formatted first, then non-comma formats
   const currencyPatterns = [
-    { pattern: /₹\s*(\d{1,3}(?:,\d{2,3})*(?:\.\d{2})?)/g, currency: 'INR' },
-    { pattern: /Rs\.?\s*(\d{1,3}(?:,\d{2,3})*(?:\.\d{2})?)/gi, currency: 'INR' },
-    { pattern: /INR\s*(\d{1,3}(?:,\d{2,3})*(?:\.\d{2})?)/gi, currency: 'INR' },
-    { pattern: /\$\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})?)/g, currency: 'USD' },
-    { pattern: /USD\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})?)/gi, currency: 'USD' },
-    { pattern: /€\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})?)/g, currency: 'EUR' },
-    { pattern: /EUR\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})?)/gi, currency: 'EUR' },
-    { pattern: /£\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})?)/g, currency: 'GBP' },
-    { pattern: /GBP\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})?)/gi, currency: 'GBP' },
+    // Indian Rupee - with commas (Indian format: 1,24,999.00) - HIGHER PRIORITY
+    { pattern: /₹\s*(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?)/g, currency: 'INR', priority: 1 },
+    { pattern: /Rs\.?\s*(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?)/gi, currency: 'INR', priority: 1 },
+
+    // Indian Rupee - without commas (124999.00) - CRITICAL FIX
+    { pattern: /₹\s*(\d+(?:\.\d{1,2})?)/g, currency: 'INR', priority: 2 },
+    { pattern: /Rs\.?\s*(\d+(?:\.\d{1,2})?)/gi, currency: 'INR', priority: 2 },
+    { pattern: /INR\s*(\d+(?:\.\d{1,2})?)/gi, currency: 'INR', priority: 2 },
+
+    // USD - with/without commas
+    { pattern: /\$\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?)/g, currency: 'USD', priority: 1 },
+    { pattern: /\$\s*(\d+(?:\.\d{1,2})?)/g, currency: 'USD', priority: 2 },
+    { pattern: /USD\s*(\d+(?:\.\d{1,2})?)/gi, currency: 'USD', priority: 2 },
+
+    // EUR - with/without commas
+    { pattern: /€\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?)/g, currency: 'EUR', priority: 1 },
+    { pattern: /€\s*(\d+(?:\.\d{1,2})?)/g, currency: 'EUR', priority: 2 },
+    { pattern: /EUR\s*(\d+(?:\.\d{1,2})?)/gi, currency: 'EUR', priority: 2 },
+
+    // GBP - with/without commas
+    { pattern: /£\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?)/g, currency: 'GBP', priority: 1 },
+    { pattern: /£\s*(\d+(?:\.\d{1,2})?)/g, currency: 'GBP', priority: 2 },
+    { pattern: /GBP\s*(\d+(?:\.\d{1,2})?)/gi, currency: 'GBP', priority: 2 },
   ];
 
-  for (const { pattern, currency } of currencyPatterns) {
-    const match = text.match(pattern);
-    if (match) {
-      const numMatch = match[0].match(/[\d,]+\.?\d*/);
-      if (numMatch) {
-        const amount = parseFloat(numMatch[0].replace(/,/g, ''));
-        return { amount, currency };
+  // Context-aware keywords for finding the main transaction amount
+  const transactionKeywords = [
+    'debited for',
+    'credited with',
+    'transaction of',
+    'paid',
+    'amount:',
+    'total:',
+    'rs.',
+    '₹'
+  ];
+
+  let bestMatch: { amount: number; currency: string; priority: number; contextScore: number } | null = null;
+
+  for (const { pattern, currency, priority } of currencyPatterns) {
+    const regex = new RegExp(pattern.source, pattern.flags);
+    let match;
+
+    // Find all matches for this pattern
+    while ((match = regex.exec(text)) !== null) {
+      const matchedText = match[1];
+      const amount = parseFloat(matchedText.replace(/,/g, ''));
+
+      // Validate amount (should be positive and reasonable)
+      if (amount <= 0 || amount > 100000000) {
+        continue;
+      }
+
+      // Calculate context score (is it near transaction keywords?)
+      let contextScore = 0;
+      const matchIndex = match.index;
+      const contextWindow = text.substring(Math.max(0, matchIndex - 50), matchIndex + 50).toLowerCase();
+
+      for (const keyword of transactionKeywords) {
+        if (contextWindow.includes(keyword.toLowerCase())) {
+          contextScore += 10;
+        }
+      }
+
+      // Update best match if this is better
+      if (!bestMatch ||
+          priority < bestMatch.priority ||
+          (priority === bestMatch.priority && contextScore > bestMatch.contextScore) ||
+          (priority === bestMatch.priority && contextScore === bestMatch.contextScore && amount > bestMatch.amount)) {
+        bestMatch = { amount, currency, priority, contextScore };
       }
     }
   }
 
-  // Try to find "Total:" or "Amount:" patterns
-  const totalMatch = text.match(/(?:Total|Amount|Paid)[:\s]*(\d{1,3}(?:,\d{2,3})*(?:\.\d{2})?)/i);
+  if (bestMatch) {
+    return { amount: bestMatch.amount, currency: bestMatch.currency };
+  }
+
+  // Fallback: Try to find "Total:" or "Amount:" patterns with non-strict number matching
+  const totalMatch = text.match(/(?:Total|Amount|Paid)[:\s]*(\d+(?:\.\d{2})?)/i);
   if (totalMatch) {
-    return {
-      amount: parseFloat(totalMatch[1].replace(/,/g, '')),
-      currency: 'INR', // Default
-    };
+    const amount = parseFloat(totalMatch[1].replace(/,/g, ''));
+    if (amount > 0 && amount <= 100000000) {
+      return { amount, currency: 'INR' };
+    }
   }
 
   return { amount: null, currency: 'INR' };

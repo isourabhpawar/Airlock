@@ -46,7 +46,9 @@ import {
   CartesianGrid,
   Tooltip as RechartsTooltip,
   ResponsiveContainer,
-  Legend
+  Legend,
+  AreaChart,
+  Area
 } from 'recharts';
 
 interface Transaction {
@@ -127,12 +129,12 @@ export default function FinSightPage() {
     direction: 'desc'
   });
 
-  // Chart Data Processing
   const [categoryData, setCategoryData] = useState<{ name: string; value: number; color: string }[]>([]);
   const [monthlyData, setMonthlyData] = useState<{ month: string; expenses: number; income: number }[]>([]);
+  const [dailyData, setDailyData] = useState<{ date: string; amount: number }[]>([]);
 
   useEffect(() => {
-    // Category Data
+    // 1. Process Category Data
     const categoryTotals: Record<string, number> = {};
     transactions.filter(t => t.amount < 0).forEach(t => {
       categoryTotals[t.category] = (categoryTotals[t.category] || 0) + Math.abs(t.amount);
@@ -156,7 +158,7 @@ export default function FinSightPage() {
 
     setCategoryData(formattedCategoryData);
 
-    // Monthly Data
+    // 2. Process Monthly Data
     const monthlyMap: Record<string, { expenses: number; income: number }> = {};
     transactions.forEach(t => {
       const month = t.date.substring(0, 7); // YYYY-MM
@@ -176,7 +178,38 @@ export default function FinSightPage() {
     })).sort((a, b) => a.month.localeCompare(b.month));
 
     setMonthlyData(formattedMonthlyData);
-  }, [transactions]);
+
+    // 3. Process Daily Data
+    const dailyMap: Record<string, number> = {};
+
+    // Initialize map with all dates in range to avoid gaps (if dates are selected)
+    if (startDate && endDate) {
+      const start = new Date(startDate);
+      const end = new Date(endDate);
+      for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+        dailyMap[d.toISOString().split('T')[0]] = 0;
+      }
+    }
+
+    transactions.forEach(t => {
+      // Only count expenses for daily trend
+      if (t.amount < 0) {
+        // If we initialized the map, only count if it exists (within range), else add it
+        if (Object.keys(dailyMap).length === 0 || dailyMap[t.date] !== undefined) {
+          dailyMap[t.date] = (dailyMap[t.date] || 0) + Math.abs(t.amount);
+        }
+      }
+    });
+
+    const formattedDailyData = Object.entries(dailyMap).map(([date, amount]) => ({
+      date: new Date(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+      rawDate: date, // Keep for sorting
+      amount
+    })).sort((a, b) => new Date(a.rawDate).getTime() - new Date(b.rawDate).getTime());
+
+    setDailyData(formattedDailyData);
+
+  }, [transactions, startDate, endDate]);
 
   // Load transactions on mount with default date range
   useEffect(() => {
@@ -709,6 +742,68 @@ export default function FinSightPage() {
 
           <TopMerchantsWidget transactions={transactions} currency={stats.primaryCurrency} />
         </div>
+      )}
+
+      {/* Daily Trend Chart (Full Width) */}
+      {transactions.length > 0 && dailyData.length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.5 }}
+          className="p-6 rounded-2xl bg-card-bg border border-card-border h-[350px]"
+        >
+          <h3 className="text-sm font-medium text-muted-foreground mb-4 flex items-center gap-2">
+            <TrendingDown className="h-4 w-4 text-emerald-500" />
+            Daily Spending Trend
+          </h3>
+          <div className="h-full pb-8">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={dailyData}>
+                <defs>
+                  <linearGradient id="colorAmount" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.2} />
+                    <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--card-border)" vertical={false} />
+                <XAxis
+                  dataKey="date"
+                  stroke="var(--muted-foreground)"
+                  fontSize={12}
+                  tickLine={false}
+                  axisLine={false}
+                  minTickGap={30}
+                />
+                <YAxis
+                  stroke="var(--muted-foreground)"
+                  fontSize={12}
+                  tickLine={false}
+                  axisLine={false}
+                  tickFormatter={(value) => `${CURRENCY_SYMBOLS[stats.primaryCurrency]}${value}`}
+                />
+                <RechartsTooltip
+                  contentStyle={{
+                    backgroundColor: 'var(--card-bg)',
+                    borderColor: 'var(--card-border)',
+                    color: 'var(--foreground)',
+                    borderRadius: '8px',
+                    boxShadow: '0 4px 12px rgba(0,0,0,0.1)'
+                  }}
+                  itemStyle={{ color: 'var(--foreground)' }}
+                  formatter={(value: number | undefined) => [`${CURRENCY_SYMBOLS[stats.primaryCurrency]}${(value || 0).toFixed(2)}`, 'Spent']}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="amount"
+                  stroke="#10b981"
+                  strokeWidth={2}
+                  fillOpacity={1}
+                  fill="url(#colorAmount)"
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </motion.div>
       )}
 
       {/* Blotter / Transaction List */}

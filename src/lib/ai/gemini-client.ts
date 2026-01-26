@@ -72,6 +72,23 @@ class GeminiService {
         return text;
 
       } catch (error: any) {
+        // Handle Rate Limit (429) specifically
+        if (error.message.includes('429') && error.message.includes('Too Many Requests')) {
+          logger.warn(`Gemini Rate Limit Exceeded (Attempt ${attempt}/${maxRetries}).`, 'GeminiService');
+
+          if (attempt === maxRetries) {
+            // If we hit rate limit on last try, don't crash, return empty/error to trigger fallback
+            logger.warn('Rate limit hit on final attempt, falling back to regex.', 'GeminiService');
+            throw new Error('TERM_RATE_LIMIT');
+          }
+
+          // Wait longer for rate limits (e.g., 20s)
+          const waitMs = 20000;
+          logger.debug(`Waiting ${waitMs}ms before retry...`, 'GeminiService');
+          await new Promise(resolve => setTimeout(resolve, waitMs));
+          continue;
+        }
+
         logger.warn(`AI generation attempt ${attempt} failed: ${error.message}`, 'GeminiService');
 
         // If this was the last attempt, throw the error
@@ -149,10 +166,10 @@ class GeminiService {
 - Subject: ${params.subject}
 - From: ${params.sender}
 - Snippet: ${params.snippet}
-${params.emailBody ? `- Body: ${params.emailBody.substring(0, 500)}` : ''}
+${params.emailBody ? `- Body: ${params.emailBody.substring(0, 2500)}` : ''}
 
 **Your Task:**
-Classify this email and extract key information. Return ONLY a valid JSON object with this exact structure:
+Classify this email and extract ALL transaction information. Return ONLY a valid JSON object with this exact structure:
 
 {
   "primaryType": "one of: invoice, receipt, payment_confirmation, refund, subscription_renewal, bank_statement, credit_card_statement, order_confirmation, shipping_notification, bill, tax_document, other",
@@ -162,8 +179,28 @@ Classify this email and extract key information. Return ONLY a valid JSON object
   "merchantNormalized": "standardized merchant name (e.g., 'Amazon' not 'Amazon.in Order #123')",
   "extractedAmount": 123.45,
   "extractedCurrency": "INR",
-  "extractedDate": "2025-01-19"
+  "extractedDate": "2025-01-19",
+  "transactionRef": "UTR/RRN/Order ID (e.g., '402993768751')",
+  "accountNumber": "masked account number (e.g., 'xx8738')",
+  "cardNumber": "last 4 digits of card (e.g., '1234')",
+  "upiId": "UPI ID if present (e.g., 'user@paytm')",
+  "availableBalance": 50000.00,
+  "paymentMedium": "one of: UPI, NEFT, RTGS, IMPS, Credit Card, Debit Card, Net Banking, Wallet",
+  "transactionType": "debit or credit",
+  "beneficiaryName": "recipient name if present"
 }
+
+**CRITICAL - Amount Extraction:**
+⚠️ EXTRACT THE FULL TRANSACTION AMOUNT WITH ALL DIGITS. DO NOT TRUNCATE OR ROUND.
+- Look for keywords: "debited for", "credited with", "Total:", "Amount:", "paid", "transaction of"
+- The number IMMEDIATELY after Rs./₹/INR is the transaction amount
+- Remove commas from Indian format but keep all digits
+- Common patterns:
+  * "debited for Rs. 124999.00" → extractedAmount: 124999.00 (NOT 124)
+  * "credited with Rs. 1,24,999.00" → extractedAmount: 124999.00 (remove commas)
+  * "Total: ₹5000000" → extractedAmount: 5000000 (NOT 5000 or 500)
+  * "Amount: INR 50000.00" → extractedAmount: 50000.00
+- If multiple amounts present, choose the MAIN transaction amount (not fees or balance)
 
 **Classification Guidelines:**
 
@@ -217,23 +254,29 @@ Classify this email and extract key information. Return ONLY a valid JSON object
 
 **Few-Shot Examples:**
 
-Example 1:
+Example 1 (Ride-sharing):
 Email: "Your Uber trip receipt - ₹345.50"
 From: "Uber <uber@uber.com>"
-Snippet: "Thanks for riding with Uber. Your trip from Koramangala to Indiranagar cost ₹345.50"
-→ {"primaryType":"receipt","subTypes":["transport","ride-sharing"],"confidence":0.98,"suggestedCategory":"Transport","merchantNormalized":"Uber","extractedAmount":345.50,"extractedCurrency":"INR","extractedDate":"2025-01-19"}
+Body: "Thanks for riding with Uber. Your trip from Koramangala to Indiranagar cost ₹345.50. Paid via UPI. Transaction ID: UPI123456789"
+→ {"primaryType":"receipt","subTypes":["transport","ride-sharing"],"confidence":0.98,"suggestedCategory":"Transport","merchantNormalized":"Uber","extractedAmount":345.50,"extractedCurrency":"INR","extractedDate":"2025-01-19","transactionRef":"UPI123456789","paymentMedium":"UPI","transactionType":"debit"}
 
-Example 2:
+Example 2 (E-commerce):
 Email: "Order Confirmed - Amazon.in"
 From: "Amazon <auto-confirm@amazon.in>"
-Snippet: "Your order of 'Logitech Mouse' for ₹1299 has been confirmed. Expected delivery: Jan 22"
-→ {"primaryType":"order_confirmation","subTypes":["shopping","electronics"],"confidence":0.95,"suggestedCategory":"Shopping","merchantNormalized":"Amazon","extractedAmount":1299,"extractedCurrency":"INR","extractedDate":"2025-01-19"}
+Body: "Your order of 'Logitech Mouse' for ₹1299 has been confirmed. Order ID: 402-1234567-8901234. Paid via Credit Card ending 5678"
+→ {"primaryType":"order_confirmation","subTypes":["shopping","electronics"],"confidence":0.95,"suggestedCategory":"Shopping","merchantNormalized":"Amazon","extractedAmount":1299,"extractedCurrency":"INR","extractedDate":"2025-01-19","transactionRef":"402-1234567-8901234","cardNumber":"5678","paymentMedium":"Credit Card","transactionType":"debit"}
 
-Example 3:
+Example 3 (Bank Transaction - CRITICAL for amount extraction):
+Email: "IMPS Transaction - Success"
+From: "HDFC Bank <alerts@hdfcbank.com>"
+Body: "Dear SOURABH PAWAR, We wish to inform you that your account xx8738 is debited for Rs. 124999.00 on 21-Jan-2026 towards IMPS. Please find the details as below: Beneficiary Name: SWANAND SUDHAKAR NAGANE. UTR: 402993768751. Available Balance: Rs. 50000.00"
+→ {"primaryType":"payment_confirmation","subTypes":["payment","imps"],"confidence":0.99,"suggestedCategory":"Payment","merchantNormalized":"Net Banking","extractedAmount":124999.00,"extractedCurrency":"INR","extractedDate":"2026-01-21","transactionRef":"402993768751","accountNumber":"xx8738","paymentMedium":"IMPS","transactionType":"debit","beneficiaryName":"SWANAND SUDHAKAR NAGANE","availableBalance":50000.00}
+
+Example 4 (Subscription):
 Email: "Netflix Subscription Renewed"
 From: "Netflix <info@netflix.com>"
-Snippet: "Your Netflix Premium subscription has been renewed for $15.99/month"
-→ {"primaryType":"subscription_renewal","subTypes":["entertainment","streaming"],"confidence":0.99,"suggestedCategory":"Subscription","merchantNormalized":"Netflix","extractedAmount":15.99,"extractedCurrency":"USD","extractedDate":"2025-01-19"}
+Body: "Your Netflix Premium subscription has been renewed for $15.99/month. Next billing date: Feb 19, 2025"
+→ {"primaryType":"subscription_renewal","subTypes":["entertainment","streaming"],"confidence":0.99,"suggestedCategory":"Subscription","merchantNormalized":"Netflix","extractedAmount":15.99,"extractedCurrency":"USD","extractedDate":"2025-01-19","paymentMedium":"Credit Card","transactionType":"debit"}
 
 Now classify the email provided above. Return ONLY the JSON object, no additional text.`;
   }
@@ -278,7 +321,16 @@ Now classify the email provided above. Return ONLY the JSON object, no additiona
         merchantNormalized: parsed.merchantNormalized || 'Unknown',
         extractedAmount: parsed.extractedAmount || null,
         extractedCurrency: parsed.extractedCurrency || null,
-        extractedDate: parsed.extractedDate || null
+        extractedDate: parsed.extractedDate || null,
+        // Enhanced fields
+        transactionRef: parsed.transactionRef || null,
+        accountNumber: parsed.accountNumber || null,
+        cardNumber: parsed.cardNumber || null,
+        upiId: parsed.upiId || null,
+        availableBalance: parsed.availableBalance || null,
+        paymentMedium: parsed.paymentMedium || null,
+        transactionType: parsed.transactionType || null,
+        beneficiaryName: parsed.beneficiaryName || null
       };
 
     } catch (error: any) {
@@ -332,6 +384,15 @@ export interface EmailClassificationResult {
   extractedAmount?: number | null;
   extractedCurrency?: string | null;
   extractedDate?: string | null;
+  // Enhanced fields for comprehensive extraction
+  transactionRef?: string | null;
+  accountNumber?: string | null;
+  cardNumber?: string | null;
+  upiId?: string | null;
+  availableBalance?: number | null;
+  paymentMedium?: string | null;
+  transactionType?: 'debit' | 'credit' | null;
+  beneficiaryName?: string | null;
 }
 
 // Singleton instance
