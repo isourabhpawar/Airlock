@@ -306,7 +306,7 @@ async function parseWithRules(
     transactionType,
     paymentMedium: medium,
     accountNumber: accountNumber || cardNumber || undefined,
-    cardType,
+    cardType: cardType || undefined,
     transactionRef: transactionRef || undefined,
     upiId: upiId || undefined,
     availableBalance: balance || undefined,
