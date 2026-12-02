@@ -43,6 +43,7 @@ next-env.d.ts
 # Ignore markdown documentation files
 *.md
 !README.md
+!ROADMAP.md
 
 # Ignore logs and local env
 logs/

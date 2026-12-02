@@ -16,7 +16,7 @@ export function AuthLayout({ children }: { children: React.ReactNode }) {
               <ShieldCheck className="h-5 w-5 text-emerald-500 transition-transform group-hover:scale-110" />
             </div>
             <span className="text-xl font-bold tracking-tight text-foreground">
-              Airlock <span className="text-emerald-500">AI</span>
+              Airlock <span className="text-emerald-500">FinSight</span>
             </span>
           </Link>
           
@@ -42,9 +42,9 @@ export function AuthLayout({ children }: { children: React.ReactNode }) {
                 <ShieldCheck className="w-32 h-32 text-emerald-500/40" />
              </div>
            </motion.div>
-            <h2 className="text-3xl font-bold text-foreground mb-4">Enterprise-grade Security</h2>
+            <h2 className="text-3xl font-bold text-foreground mb-4">Read-only. By design.</h2>
             <p className="text-muted-foreground text-lg">
-              Your data is processed in isolated, air-gapped environments. We prioritize the security and integrity of your information above all else.
+              FinSight connects to Gmail with a read-only scope — it can read your bank and UPI alerts, but it can never send, delete or change your mail.
             </p>
         </div>
       </div>

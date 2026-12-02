@@ -15,7 +15,7 @@ export function DashboardHeader() {
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
           <input
             type="text"
-            placeholder="Search documents or workflows..."
+            placeholder="Search transactions or merchants..."
             className="w-full h-9 rounded-lg bg-foreground/5 border border-foreground/10 pl-9 pr-4 text-sm text-foreground placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
           />
         </div>

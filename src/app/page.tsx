@@ -1,11 +1,7 @@
 import { Navbar } from '@/components/Navbar';
 import { Hero } from '@/components/Hero';
-import { ProductTrio } from '@/components/ProductTrio';
 import { Stats } from '@/components/Stats';
-import { Architecture } from '@/components/Architecture';
-import { Security } from '@/components/Security';
-import { EmailParsing } from '@/components/EmailParsing';
-import { ApiIntegration } from '@/components/ApiIntegration';
+import { FinSightHow } from '@/components/FinSightHow';
 import { Pricing } from '@/components/Pricing';
 import { Footer } from '@/components/Footer';
 import { RedirectIfAuthenticated } from '@/components/RedirectIfAuthenticated';
@@ -16,12 +12,8 @@ export default function Home() {
       <RedirectIfAuthenticated />
       <Navbar />
       <Hero />
-      <ProductTrio />
       <Stats />
-      <Architecture />
-      <Security />
-      <EmailParsing />
-      <ApiIntegration />
+      <FinSightHow />
       <Pricing />
       <Footer />
     </main>

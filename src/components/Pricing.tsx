@@ -2,6 +2,7 @@
 
 import { Button } from '@/components/ui/Button';
 import { Check } from 'lucide-react';
+import Link from 'next/link';
 
 export function Pricing() {
     return (
@@ -12,24 +13,21 @@ export function Pricing() {
                         Simple Pricing. No Hidden Fees.
                     </h2>
                     <p className="text-lg text-muted-foreground">
-                        Start small and scale up. Or go full enterprise with air-gapped security.
+                        Start free on your own inbox. Upgrade when you want your full history.
                     </p>
                 </div>
 
                 <div className="grid md:grid-cols-2 gap-8 max-w-4xl mx-auto">
-                    {/* SaaS Cloud */}
                     <div className="relative p-8 rounded-3xl bg-card-bg border border-card-border hover:border-foreground/20 transition-colors">
-                        <h3 className="text-lg font-semibold text-foreground mb-2">SaaS Cloud</h3>
+                        <h3 className="text-lg font-semibold text-foreground mb-2">Free</h3>
                         <div className="flex items-baseline gap-1 mb-6">
-                            <span className="text-4xl font-bold text-foreground">$0.05</span>
-                            <span className="text-muted-foreground">/ page</span>
+                            <span className="text-4xl font-bold text-foreground">₹0</span>
+                            <span className="text-muted-foreground">/ forever</span>
                         </div>
-                        <p className="text-muted-foreground mb-8">Perfect for startups and small teams processing standard documents.</p>
-
-                        <Button variant="outline" className="w-full mb-8">Get Started</Button>
-
+                        <p className="text-muted-foreground mb-8">Try FinSight on your own Gmail and see your spending clearly.</p>
+                        <Link href="/login"><Button variant="outline" className="w-full mb-8">Connect Gmail</Button></Link>
                         <ul className="space-y-3">
-                            {['Standard Processing Speed', '99.5% Uptime SLA', 'Email Support', 'API Access', 'Retention: 30 Days'].map((item) => (
+                            {['1 Gmail account', 'Bank, UPI & card alert parsing', 'Spending dashboard & categories', 'Top merchants', 'Read-only access — always'].map((item) => (
                                 <li key={item} className="flex items-center gap-3 text-sm text-muted-foreground">
                                     <Check className="h-4 w-4 text-emerald-500" />
                                     {item}
@@ -38,28 +36,24 @@ export function Pricing() {
                         </ul>
                     </div>
 
-                    {/* Enterprise */}
                     <div className="relative p-8 rounded-3xl bg-card-bg border border-emerald-500/30 ring-1 ring-emerald-500/20 shadow-2xl shadow-emerald-500/5">
                         <div className="absolute -top-4 left-1/2 -translate-x-1/2 px-4 py-1 rounded-full bg-emerald-500 text-xs font-bold text-white uppercase tracking-wide">
                             Most Popular
                         </div>
-
-                        <h3 className="text-lg font-semibold text-foreground mb-2">Airlock Enterprise</h3>
+                        <h3 className="text-lg font-semibold text-foreground mb-2">FinSight Pro</h3>
                         <div className="flex items-baseline gap-1 mb-6">
-                            <span className="text-4xl font-bold text-foreground">Custom</span>
+                            <span className="text-4xl font-bold text-foreground">₹299</span>
+                            <span className="text-muted-foreground">/ month</span>
                         </div>
-                        <p className="text-muted-foreground mb-8">For organizations requiring air-gapped deployment and custom models.</p>
-
-                        <Button variant="primary" glow className="w-full mb-8">Contact Sales</Button>
-
+                        <p className="text-muted-foreground mb-8">For people who want the full picture, not just this month.</p>
+                        <Link href="/signup"><Button variant="primary" glow className="w-full mb-8">Start with Pro</Button></Link>
                         <ul className="space-y-3">
                             {[
-                                'Air-gapped On-Premise Deployment',
-                                'Custom Model Fine-tuning',
-                                'Dedicated Support Engineer',
-                                'Unlimited Retention',
-                                'SSO & Audit Logs',
-                                'Zero-Data Retention Policy'
+                                'Everything in Free',
+                                'Full-history sync, not just recent alerts',
+                                'Month-on-month trends & comparisons',
+                                'Custom categories & merchant rules',
+                                'Priority support from the maker, in India'
                             ].map((item) => (
                                 <li key={item} className="flex items-center gap-3 text-sm text-muted-foreground">
                                     <Check className="h-4 w-4 text-emerald-500" />

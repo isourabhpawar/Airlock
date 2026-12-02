@@ -15,8 +15,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Airlock AI | Secure Enterprise Document Processing",
-  description: "Turn documents into data without the data leak. The only AI parser that runs 100% offline.",
+  title: "Airlock FinSight | Your money, already in your inbox",
+  description: "FinSight turns your Indian bank, UPI and card alert emails into a clean spending dashboard. Read-only Gmail access, automatic categories, top merchants.",
 };
 
 export default function RootLayout({

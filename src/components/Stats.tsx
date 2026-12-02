@@ -4,19 +4,19 @@ import { motion } from 'framer-motion';
 
 const stats = [
     {
-        value: "50-70%",
-        label: "Cost savings in back-office operations",
-        description: "Drastically reduce manual data entry costs."
+        value: "Read-only",
+        label: "Gmail access, by design",
+        description: "FinSight requests only the gmail.readonly scope — it can never send or delete your mail."
     },
     {
-        value: "80%",
-        label: "Of enterprise data is unstructured",
-        description: "Locked in emails, PDFs, contracts, and scanned documents."
+        value: "Made for India",
+        label: "Indian banks & UPI alerts",
+        description: "Extraction patterns tuned for HDFC, SBI, ICICI, Axis and UPI/card alert emails."
     },
     {
-        value: "3x",
-        label: "Increase in employee productivity",
-        description: "When repetitive document work is automated."
+        value: "Your data",
+        label: "Stored in your workspace only",
+        description: "Transactions and documents are tied to your account — no shared pools, no resale."
     }
 ];
 

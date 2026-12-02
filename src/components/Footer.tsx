@@ -12,14 +12,14 @@ export function Footer() {
                             <span className="text-lg font-bold text-foreground">Airlock AI</span>
                         </Link>
                         <p className="text-sm text-muted-foreground mb-4">
-                            The future of Intelligent Document Processing, available today.
+                            Your inbox already knows where your money went. FinSight shows you.
                         </p>
                     </div>
 
                     <div>
                         <h3 className="text-sm font-semibold text-foreground mb-4">Products</h3>
                         <ul className="space-y-3">
-                            {['Airlock GO!', 'Airlock PRO', 'AGENTS.LAB'].map((item) => (
+                            {['FinSight Dashboard', 'Gmail Sync', 'Spending Analytics'].map((item) => (
                                 <li key={item}>
                                     <Link href="#" className="text-sm text-muted-foreground hover:text-emerald-500 transition-colors">
                                         {item}
