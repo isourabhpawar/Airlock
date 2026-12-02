@@ -2,8 +2,8 @@
 
 **Document purpose:** Architecture and strategy plan for taking Airlock FinSight from its current form (Next.js web app, Gmail API, server-side MongoDB, pattern parser + optional Gemini cloud fallback) to an **on-device-first mobile app** where the user's financial data never leaves their phone. Written to be reviewed and critiqued by other engineers / AI models.
 
-**Author:** Muse (for Sourabh Pawar) · **v1:** 2 Dec 2026 · **v2:** 2 Dec 2026 (revised after external review #1) · **v3:** 2 Dec 2026 (revised after external review #2 — only the suggestions judged load-bearing were incorporated; see §0.2)
-**Status:** Proposal v3 — direction approved by founder; the five decisions in §11 are adopted as marked.
+**Author:** Muse (for Sourabh Pawar) · **v1:** 2 Dec 2026 · **v2:** 2 Dec 2026 (revised after external review #1) · **v3:** 2 Dec 2026 (revised after external review #2 — only the suggestions judged load-bearing were incorporated; see §0.2) · **v4:** 2 Dec 2026 (merchant-receipt layer added at founder's direction; see §0.3) · **v5:** 2 Dec 2026 (model-first parsing at founder's direction — hand-written templates demoted; see §0.4)
+**Status:** Proposal v5 — direction approved by founder; the decisions in §11 are adopted as marked (Decision 6 added in v5).
 **Canonical copy:** this file in the repo. (Note: repo `.gitignore` ignores `*.md` except README — `!ROADMAP.md` exception added so this file is tracked.)
 
 ---
@@ -48,6 +48,21 @@ Accepted (judged load-bearing):
 Not accepted / modified:
 - Review #2's RN bias is recorded as a *spike prior*, not a decision (§7, §13.1). The spike still decides on measurements.
 - "CASA money likely $0" is kept hedged as *typically avoidable* — Google, not this document, makes the final call; the verification packet will document the local-only architecture explicitly.
+
+### 0.3 v3 → v4 (merchant-receipt layer, founder-directed)
+Founder's observation, accepted: a bank alert is not the only transactional email, and some banks alert mainly by SMS (unavailable on iOS, conditional on Android). Almost every seller, however, emails an order confirmation / invoice. v4 therefore splits sources and templates into two families (§3.3):
+1. **Money sources** (bank / card / UPI / wallet alerts + statements) — source of truth that money moved.
+2. **Merchant sources** (Swiggy, Zomato, Blinkit, Amazon, Flipkart, transport, travel, etc.) — source of truth for *what was bought*: order ID, line items, GST, fees, discounts.
+Merchant observations **link to and enrich** a canonical money transaction; they never create a second expense when a money observation exists (§6.7). When only a merchant receipt exists, it may create a canonical transaction flagged `best-effort`, reconciled later against a statement (§3.3, §6.7). Template packing, coverage assurance, and the voluntary anonymised-format donation flow are specified in §3.4.
+
+### 0.4 v4 → v5 (model-first parsing, founder-directed)
+Founder's direction, verbatim in substance: *"We want to make it smart and not template based"* — and on inference latency for documents: the model may take its own time; parsing can sit in a queue and run **while the phone is charging**. This **supersedes** the v1–v4 sequencing that made hand-written Tier-1 templates the workhorse and deferred the LLM to a late phase. Changes:
+1. **Primary parser is now a small on-device text LLM** (§4.3 v5 tiers): schema-constrained extraction from email/SMS/notification text for *any* format, with **personal few-shot retrieval** — the user's own confirmed parses, retrieved by similarity, are the model's examples (§4.4). No per-bank hand-written templates are authored or shipped.
+2. **Hand-written template packs are demoted, not deleted from history:** §3.4's pack system survives only as (a) the coverage/corpus discipline, and (b) a **learned cache** — extraction patterns the *system itself* induces from repeated, verified model parses (§4.4). Nobody writes a bank template by hand; a cached pattern is a performance optimisation, never a correctness requirement, and the LLM path must always be able to parse without it.
+3. **Deterministic verification is retained and is not a template** (§4.3): amount-verbatim, date-parse, account-digit and direction checks are generic guardrails applied to every model output. The law changes form, not substance: *the LLM proposes; the verifier and reconciliation engine decide what is recorded.*
+4. **Vision sidecar added:** Xiaomi-OCR-0 (0.8B VLM, Qwen3.5-0.8B base; GGUF Q4 ≈0.54 GB + 0.2 GB projector; LiteRT int8 ≈1.31 GB) is the candidate for image inputs — scanned/photo PDF statements, invoice images, screenshots — where no usable text layer exists. Reference speeds are flagship-class (≈10–13 s/page CPU on a Galaxy S26-class device, ≈20–26 s on a Pixel-class device in the LiteRT conversion notes); basic devices will be slower. Latency is **accepted by the founder** under the charging-queue model: document parsing is a background, charging/idle job, never an interactive wait. Text-native PDFs are still text-extracted first — OCR is only for pages with no/garbled text layer.
+5. **Model selection is an empirical bake-off, moved to Phase 1** (§10): text candidates Qwen3-0.6B (~586 MB LiteRT), Gemma 3 1B (~1 GB LiteRT), Qwen2.5-1.5B (~1.0–1.6 GB) — scored on the golden corpus *on a budget Android device* for amount accuracy, field accuracy, and seconds/alert. Gemini Nano remains an opportunistic accelerator where present, never a dependency. vLLM (server engine) is not used; Android runtimes are LiteRT-LM / llama.cpp.
+6. **Backfill economics stated honestly:** model-first parsing of a large inbox is hours of on-device compute. Mitigations are architectural: candidate pre-filter, charging/idle queue with resumable cursors, incremental-only after backfill, and the learned cache (§4.4) collapsing repeated formats. Correctness metrics (§9.3) do **not** change — if the bake-off shows model-first cannot hit them on budget hardware, that is reported to the founder with data, not silently patched with hand templates.
 
 ---
 
@@ -106,6 +121,7 @@ interface PushSource {
 | Channel | Shape | Android | iOS | Priority | Caveats |
 |---|---|---|---|---|---|
 | **Gmail** (alerts + bill/statement emails) | Pull, exhaustive | ✅ API from device | ✅ API from device | **Primary** | Restricted scope — compliance note below. Token stays on device; processing local. |
+| **Merchant email** (order confirmations, invoices, refund/shipping notices) | Pull via Gmail, exhaustive within Gmail | ✅ | ✅ | **Primary enrichment** | Not proof by itself that money moved — see §3.3. Carries line-item detail no bank alert contains. Cross-platform bridge where bank alerts are SMS-only. |
 | **Statement PDF import** | Push, user-supplied | ✅ | ✅ | **Primary** | Per-issuer parsers (§3.2); password-protected PDFs unlocked on-device only. Zero permissions; imports *history* on day one. |
 | **Share / paste alert capture** | Push, user-supplied | ✅ share sheet | ✅ share extension | **Live bridge** | User shares a bank notification/SMS/alert text into FinSight; parsed by the same pipeline. Zero permissions, both platforms — the honest answer to "why didn't my UPI payment appear instantly?" |
 | **SMS** | Push/Pull hybrid | ⚠️ permission + Play review | ❌ impossible | Secondary | Play's SMS policy has a money-management exception, but approval is per-app and not guaranteed. Product must be viable without it. |
@@ -119,6 +135,36 @@ Gmail alerts are incomplete and sometimes late; PDFs are monthly and high-fricti
 
 ### 3.2 PDF issuer scope (MVP)
 Per-issuer PDF parsing is a product line per issuer. MVP supports the founder's issuers only: **HDFC Bank, HDFC Tata Neu card, SBI Card, Kotak, Axis, IDFC FIRST, IndusInd, DCB, Bank of India**. Other issuers are post-MVP template work, admitted one at a time through the golden corpus.
+
+### 3.3 Two source families — money vs merchant (v4)
+| Family | Examples | Proves | Typical fields | Role in Layer 3 |
+|---|---|---|---|---|
+| **Money** | Bank/card/UPI/wallet alert email, SMS, notification; statement PDF | Money moved (or failed / reversed / was refunded) | Amount, direction, account/card last-4, balance-after, UTR/RRN, timestamp, lifecycle status | Creates the canonical transaction; ground truth for totals |
+| **Merchant** | Swiggy, Zomato, Blinkit, Amazon, Flipkart, Myntra, Ola/Uber, IRCTC, airlines, utility / subscription invoices | An order was placed / delivered / refunded | Order ID, line items, quantities, item prices, GST, delivery/packing fees, tip, discounts, wallet/credit applied, COD flag, delivery status | **Links to** the canonical transaction and enriches its detail view; never double-counts spend |
+
+Rules:
+- A merchant observation linked to a money observation is an *enrichment link* (a §6.1 link, not a merge): both observations are retained, the money observation governs amount/direction for totals.
+- A merchant receipt with **no** matching money observation (SMS-only bank, wallet balance, COD, missing alert) may create a canonical transaction with completeness `best-effort` / source class `merchant-only`, visibly flagged in the UI. A later statement or alert observation for the same event upgrades it to reconciled — the merchant-created row is never left as a duplicate.
+- Merchant *marketing* mail (offers, carts, "you left something behind", price-drop) is an explicit negative class in every merchant pack — an order/invoice lifecycle event (placed, confirmed, shipped, delivered, cancelled, refunded) is required.
+- Merchant lifecycle mirrors §5.4: an order confirmation is not a charge; a refund notice is a `refund_of` link candidate, not a credit observation by itself.
+
+### 3.4 Template packs — packing and coverage (v4)
+**Pack format (data, not code).** One declarative pack per issuer or merchant, versioned independently of the app:
+```
+pack_id · family (money|merchant) · issuer/merchant · channels[]
+sender match (domains / addresses / SMS sender IDs) · subject/title patterns
+event variants[] (debit, credit, failed, reversal, refund, order-placed, delivered, …)
+field extractors[] per variant · negative patterns[] (OTP, marketing, offers)
+per-field confidence rules · pack_version · corpus fixture IDs (§9.1)
+```
+Packs ship **bundled in the app** and update **over-the-air as signed data files** — the same file for every user, no app release, no user data in the update channel, automatic rollback if regression fixtures fail on-device after update. The generic engine (classify → match pack → extract → validate) never contains issuer-specific code.
+
+**Coverage is a process guarantee, not a list guarantee.** No honest v1 can claim "all banks covered." What is guaranteed:
+- A **coverage matrix** — issuer/merchant × channel × event variant — drives the work queue; a cell is "covered" only when real samples for it are in the golden corpus and passing.
+- **MVP seed:** the founder's 9 money issuers (§3.2) plus major Indian banks/cards/UPI apps, and merchant packs seeded from the founder's own inbox (food, quick-commerce, e-commerce, transport, travel, subscriptions) — ranked by transaction volume in that corpus, not by brand fame.
+- **Admission rule:** a new issuer/merchant enters through the corpus (§9.1): samples → template → positive *and* negative regression → OTA pack. No silent "best effort" parsing is presented as coverage; unsupported formats are counted in the review tray as *unsupported*, visibly.
+- **Unknown-format loop:** review tray → Tier-2 LLM generalisation (Phase 5) → gated candidate template (§4.4) → corpus regression → next pack update. The user confirms parses; the user never writes a rule.
+- **The telemetry problem, stated plainly:** with zero telemetry (§8) we cannot learn new formats from the fleet automatically. Global pack improvement therefore depends on (a) the founder/beta corpus, and (b) a voluntary in-app **"share this format anonymously"** action: the user previews the exact redacted text (amounts, names, account digits, order IDs stripped by an on-device redactor) and sends only that. Declining is the default; personal learning (§4.4) works fully without it.
 
 ---
 
@@ -150,22 +196,25 @@ Transactions are ingested immediately; intelligence catches up when a model is e
 ### 4.2 Model runtime abstraction
 | Runtime | Role |
 |---|---|
-| Gemini Nano (ML Kit GenAI / AICore) | Preferred *for performance* where supported — foreground only, quota-bound; privacy posture subject to §8.2 verification |
-| Bundled 1–3B quantised model (llama.cpp-class) | Compatibility fallback; full version + data-handling control; background-drain capable on Android; **privacy-default if AICore proves opaque** |
-| Template-only | Universal fallback — the app is complete without any model |
-| Human review tray | Final safety net |
+| **Bundled text LLM via LiteRT-LM / llama.cpp (v5 primary)** | The main parser for email/SMS/notification text. Full version + data-handling control; background-drain capable on Android (charging/idle queue, §0.4); **privacy-default** |
+| Xiaomi-OCR-0 (0.8B VLM, GGUF/LiteRT) | **Vision sidecar** for image inputs only — scanned/photo PDFs, invoice images, screenshots. Async charging-queue job; latency accepted (§0.4). Never used on text that is already digital |
+| Gemini Nano (ML Kit GenAI / AICore) | Opportunistic accelerator where supported — foreground only, quota-bound; privacy posture subject to §8.2 verification. Never a dependency |
+| Human review tray | Final safety net for unverifiable output |
 
-Terminology: **vLLM is a server inference engine and is not used.** Candidate bundled models: Qwen 2.5/3 (1.5B/3B), Llama 3.2 (1B/3B), Gemma 3 (1B/4B), Phi-4-mini — benchmarked on real Indian alert text only when Phase 4 arrives (§13.2). Apple Foundation Models (iOS 26) is a *separate runtime implementation* behind the same abstraction, available only on Apple-Intelligence hardware/languages; iOS promises identical financial functionality and privacy, **not** identical AI capability.
+Terminology: **vLLM is a server inference engine and is not used on Android** — "VLM" (vision-language model) is the correct term for Xiaomi-OCR-0. Text bake-off candidates (Phase 1, §10): Qwen3-0.6B, Gemma 3 1B, Qwen2.5-1.5B — benchmarked on real Indian alert text on a budget device. Apple Foundation Models (iOS 26) is a *separate runtime implementation* behind the same abstraction, available only on Apple-Intelligence hardware/languages; iOS promises identical financial functionality and privacy, **not** identical AI capability.
 
-### 4.3 Tier structure
-- **Tier 0 — structured sources:** AA feed (Phase 6), statement CSV/XLS. Field mapping only, no prose parsing.
-- **Tier 1 — template engine (the workhorse, expected ~90–95% of volume):** versioned template packs per bank/sender/channel, shipped with the app and updatable over-the-air as data (same file for every user; no app release, no user data involved). Per-field confidence reported. Every template change must pass the golden corpus (§9.1) before shipping.
-- **Tier 2 — on-device LLM (the generaliser):** only for Tier-1 misses / low confidence. Grammar-constrained decoding — output must match the observation schema exactly; missing values are `null`, never invented. Few-shot examples drawn from the user's own confirmed parses (on-device only). Output is then **verified deterministically**: amount must appear verbatim in the source, date must parse, account/card digits must match. Failures go to the review tray, never silently saved.
-- **The LLM proposes candidate facts. The deterministic engine decides what is recorded.** (Architecture law.)
+### 4.3 Tier structure (v5 — model-first; supersedes the v1–v4 template-first tiers)
+- **Tier 0 — structured sources:** AA feed (Phase 7), statement CSV/XLS, text-layer PDF. Field mapping only, no prose parsing.
+- **Tier 1 — on-device text LLM (the workhorse, v5):** grammar-constrained decoding — output must match the observation schema exactly; missing values are `null`, never invented. Few-shot examples are retrieved from the user's own confirmed parses by similarity (personal few-shot memory, §4.4, on-device only). Works on *any* format from any bank/merchant on first sight — no per-issuer code or hand-written patterns.
+- **Tier 1V — vision sidecar:** pages/images with no usable text layer are rendered and passed to Xiaomi-OCR-0 (candidate, §4.2); its text/markdown output then enters Tier 1 / deterministic validation like any other source text. Charging-queue only.
+- **Tier 2 — learned cache (system-induced, never hand-written):** when the same structural format recurs and its model parses have been repeatedly verified, the system may induce a fast extraction pattern for that format (§4.4 gating). It is a speed layer over Tier 1: bypassing or deleting it changes latency, never correctness.
+- **Deterministic verification (applies to every tier, is not a template):** amount must appear verbatim in the source, date must parse, account/card digits must match, direction must be source-supported. Failures go to the review tray, never silently saved.
+- **The LLM proposes candidate facts. The verifier and the reconciliation engine decide what is recorded.** (Architecture law, v5 form.)
 
-### 4.4 Two kinds of learning — kept separate
+### 4.4 Three kinds of learning — kept separate
 - **Personal learning (automatic, safe):** merchant aliases, category preferences, account mappings, self-transfer identities. Learned from user corrections, stored on-device.
-- **Parser learning (gated, never automatic):** a candidate template distilled from repeated LLM parses must (1) be built from multiple samples, (2) pass positive *and negative* examples, (3) pass the full regression corpus, and only then (4) activate. A bad template systematically corrupts future data; a bad alias corrupts one merchant. Different risk classes, different governance.
+- **Personal few-shot memory (automatic, v5):** every user-confirmed parse becomes a retrievable example. For a new source item, the most similar confirmed examples (same sender family / similar structure / same merchant) are injected as few-shot context for Tier 1. This is how the system adapts to a new format after a single confirmed example — with no template authored by anyone. Stored on-device only; never leaves the phone.
+- **Learned-cache induction (gated, never silent):** a candidate fast pattern induced from repeated *verified* LLM parses must (1) be built from multiple samples, (2) pass positive *and negative* examples, (3) pass the full regression corpus, and only then (4) activate — and it remains bypassable by Tier 1 at any time. A bad induced pattern risks speed-path errors; the verifier (§4.3) applies to its output exactly as to LLM output.
 
 ### 4.5 Review tray
 Low-confidence or unverifiable items land in a "Needs a look" tray: extracted fields pre-filled, original source one tap away, one-tap confirm/correct. Corrections feed personal learning and the few-shot pool. The app never pretends certainty it doesn't have — **unexplained transactions silently accepted: 0** (a release metric, §9.3).
@@ -234,6 +283,13 @@ Every auto-merge and link carries a human-readable reason ("Merged: same UTR · 
 
 ### 6.6 Build order within the engine
 Dedupe (merge) → relation links (refund/reversal) → account-graph transfers → recurring-series detection → income/salary identification. Each layer depends on the previous one's correctness.
+
+### 6.7 Merchant linking (v4)
+Merchant observations (§3.3) attach to canonical money transactions after dedupe, before recurring-series detection:
+- **Match signals:** order/ref ID (very high, when the payment rail echoes it) · amount (high; see delta rule) · merchant identity via the normaliser (high) · time window — order time vs charge time, normally minutes, but pre-orders / subscriptions may span days (medium, window per merchant class) · payment instrument last-4 when the invoice states it (high).
+- **Amount-delta rule:** invoice total and charged amount legitimately differ (wallet/credit part-pay, COD remainder, post-order tip, partial refund, discount applied at payment). Exact match auto-links; a delta fully explained by invoice-stated components (wallet applied, COD due, discount) auto-links with the explanation stored; an *unexplained* delta routes to the review tray (§6.4 rule class) — never a silent link, never a silent second transaction.
+- **Enrichment, once linked:** line items, GST, fees and discounts populate the transaction detail view (§5.3 utmost-detail rule); category may be refined by line items (labelled as inferred, per §5.3). Totals still come from the money observation.
+- **Metric:** merchant link rate on supported merchants (target set in Phase 2 once the corpus shows a baseline), and merchant-only canonical count trending down as statement reconciliation lands.
 
 ---
 
@@ -314,7 +370,7 @@ Open-source the parser core + template packs (app shell stays proprietary); plai
 
 ### 9.2 MVP definition
 One question: **can FinSight accurately reconstruct a person's financial activity using only locally available information?**
-Scope: Android · shared TS core · encrypted SQLite · **Gmail + PDF (founder issuers, §3.2) ingestion** · Tier-1 templates · merchant normalisation · dedupe + links · basic self-transfer + refund matching · monthly/category/merchant analytics · review tray · **no cloud backend for financial data, no mandatory LLM**.
+Scope: Android · shared TS core · encrypted SQLite · **Gmail + PDF ingestion** · model-first extraction (Tier-1 text LLM + Xiaomi-OCR-0 vision sidecar for image pages, §4.3) · personal few-shot memory · merchant normalisation · dedupe + links + merchant enrichment links (§6.7) · basic self-transfer + refund matching · monthly/category/merchant analytics · review tray · charging/idle parsing queue · **no cloud backend for financial data**.
 
 ### 9.3 Release metrics (targets, measured on the golden corpus + founder's real data)
 | Metric | Target |
@@ -340,11 +396,11 @@ Also tracked: % needing manual review · false-merge rate · false refund-link r
 Review #2's correction stands: v2's calendar was still 2–3× optimistic. These phases are **sequenced, not dated**; elapsed time is whatever 5 hrs/week makes it. Scope and beta slip before correctness metrics ever do.
 
 - **Phase 0 — Fix & freeze:** rotate the leaked Google secret; commit the FinSight pivot; web app frozen as internal testbed.
-- **Phase 1 — Core extraction:** versioned schema + parser/template engine into `packages/`; three-layer model in the web testbed; golden corpus v1 (§9.1); **RN-vs-QuickJS spike** (§7) including the AICore data-handling check (§8.2).
-- **Phase 2 — Financial correctness:** dedupe + links · account graph + self-transfer · refund pairing · merchant normalisation · review mechanics — validated in the testbed against the founder's real (private) corpus.
-- **Phase 3 — Android dogfood:** encrypted SQLite · PDF import (founder issuers) · Gmail-on-device · review screen · bare analytics · store-label copy (§8.1). Exit criterion: **the founder runs his own money on it for a full statement cycle and the §9.3 headline metric holds.**
+- **Phase 1 — Core extraction + model bake-off (v5):** versioned schema into `packages/`; three-layer model in the web testbed; golden corpus v1 (§9.1); **text-model bake-off** (Qwen3-0.6B vs Gemma 3 1B vs Qwen2.5-1.5B, §4.2) on a budget Android device — amount/field accuracy + seconds/alert; **Xiaomi-OCR-0 spike** for image pages (accuracy on the founder's statement scans + seconds/page); **RN-vs-QuickJS spike** (§7) including the AICore data-handling check (§8.2).
+- **Phase 2 — Financial correctness:** model-first extraction (§4.3) + verifier · personal few-shot memory · dedupe + links · account graph + self-transfer · refund pairing · merchant normalisation + merchant linking (§6.7) · review mechanics — validated in the testbed against the founder's real (private) corpus.
+- **Phase 3 — Android dogfood:** encrypted SQLite · Gmail-on-device · PDF import (text layer first, OCR sidecar for image pages, charging-queue) · review screen · bare analytics · store-label copy (§8.1). Exit criterion: **the founder runs his own money on it for a full statement cycle and the §9.3 headline metric holds.**
 - **Phase 4 — Closed beta (~10 users):** only after Phase 3's exit criterion. Beta doubles as corpus diversification + the second human verifier (§9.1).
-- **Phase 5 — LLM tier (only if measured Tier-1 miss rates justify it):** runtime abstraction · Nano + bundled model · schema-constrained extraction · verify-then-save · gated template candidates.
+- **Phase 5 — Learned-cache + model tuning (v5):** gated learned-cache induction (§4.4) · few-shot retrieval tuning · possible small fine-tune on synthetic Indian alert text if the Phase-1/2 data justifies it.
 - **Phase 6 — iOS:** Gmail + PDF + share capture; Foundation Models behind the runtime abstraction where available.
 - **Phase 7 — Optional AA mode** via partner FIU/TSP, off by default, clearly labelled — only if revenue justifies compliance.
 
@@ -357,6 +413,7 @@ Review #2's correction stands: v2's calendar was still 2–3× optimistic. These
 3. **Backup:** user-controlled encrypted export/backup only. No automatic cloud backup of financial data; OS backups excluded by default (§8.3 mitigations apply).
 4. **Web app:** internal dogfooding/parser testbed only (§8.4). Not a product, not a companion dashboard.
 5. **Positioning:** **private financial intelligence engine**, built on reliable expense tracking — with cadence honesty (§3.1): a reconciliation product, not a live tracker.
+6. **Parsing philosophy (v5):** **model-first, not template-based.** No hand-written per-bank/per-merchant templates are authored or shipped. The on-device LLM is the primary parser; deterministic verification and reconciliation are generic guardrails, not templates; system-induced learned patterns (§4.4) are a bypassable speed cache only. Slow inference is accepted: heavy parsing (backfill, OCR of documents) runs in a **charging/idle queue**, never as an interactive wait.
 
 ## 12. Business model & moat
 
@@ -366,7 +423,7 @@ Review #2's correction stands: v2's calendar was still 2–3× optimistic. These
 ## 13. Remaining open questions for reviewers
 
 1. RN vs native + embedded QuickJS — prior favours RN for solo velocity; what breaks first at scale in each, measured how in a 2-week spike?
-2. (Phase 5 only) Which 1.5–3B model + runtime gives the best schema-constrained extraction accuracy per watt on mid-range Android, on *Indian bank-alert text specifically*? Grammar-constrained decoding alone, or a small fine-tune on synthetic alerts?
+2. (Phase 1 bake-off, §10) Which small model + runtime gives the best schema-constrained extraction accuracy per second on *budget* Android, on *Indian bank-alert text specifically*? Grammar-constrained decoding alone, or a small fine-tune on synthetic alerts? And for vision: does Xiaomi-OCR-0 hold its benchmark accuracy on the founder's real statement scans at acceptable charging-queue cost?
 3. Play policy, empirically: current real-world approval outcomes for SMS/notification access for Indian finance apps?
 4. Gmail restricted scope for a purely on-device client: what do verification + the CASA-avoidance position demand *today*, in time and rupees, for a solo founder in India?
 5. Corpus: is ~200–500 labelled alerts with a blind re-label pass enough for the §9.3 metrics to mean anything at MVP, or is that still founder-flavoured fiction?
@@ -374,4 +431,6 @@ Review #2's correction stands: v2's calendar was still 2–3× optimistic. These
 
 ---
 
-*End of proposal v3. Reviewers: attack §6 (reconciliation to statement-grade truth) and §3 (cadence + compliance) first. If Gmail+PDF quietly delivers a monthly chore app while the metrics celebrate extraction accuracy, the plan has failed on its own terms.*
+*End of proposal v5. Reviewers: attack §4 (model-first extraction accuracy on budget hardware) and §6 (reconciliation to statement-grade truth) first. If the model-first parser cannot hit the §9.3 metrics on a basic phone, the plan has failed on its own terms — say so with bake-off data.*
+
+
